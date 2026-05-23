@@ -107,6 +107,7 @@ fn main() -> std::io::Result<()> {
     let mut snake = Snake::new();
     let mut food = Food::new(w, h);
     let mut score: u32 = 0;
+    let mut speed = Duration::from_millis(100);
     let mut running = true;
 
     // The game loop. Runs until we manually break out.
@@ -132,6 +133,7 @@ fn main() -> std::io::Result<()> {
 
         let (w, h) = terminal::size()?; // re-query in case of resize
         snake.update(w, h - 1); // h-1: keep snake out of status bar row
+
         if snake.check_self_collision() {
             execute!(
                 out,
@@ -147,6 +149,7 @@ fn main() -> std::io::Result<()> {
             )?;
             snake.reset();
             score = 0;
+            speed = Duration::from_millis(100); // reset speed on death
         }
 
         // Did the head land on food?
@@ -163,6 +166,12 @@ fn main() -> std::io::Result<()> {
                 snake.body.push_back(tail);
             }
             score += 10;
+
+            let reduction =
+                u64::try_from(speed.as_millis() / 20).expect("speed reduction fits in u64");
+            speed = speed
+                .saturating_sub(Duration::from_millis(reduction))
+                .max(Duration::from_millis(25));
         }
         // Clear last frame. Without this, the old λ stays on screen
         // and you get a trail of characters.
@@ -183,15 +192,20 @@ fn main() -> std::io::Result<()> {
                 Print(ch)
             )?;
         }
+        let status = format!(
+            "Score: {} | Speed: {}ms | q to quit",
+            score,
+            speed.as_millis()
+        );
         execute!(
             out,
             cursor::MoveTo(0, h - 1),
             SetForegroundColor(Color::Yellow),
-            Print(format!("Score: {score}"))
+            Print(status)
         )?;
         out.flush()?;
 
-        std::thread::sleep(Duration::from_millis(100));
+        std::thread::sleep(speed);
     }
 
     execute!(out, terminal::LeaveAlternateScreen, cursor::Show)?;
