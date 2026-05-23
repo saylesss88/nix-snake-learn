@@ -20,6 +20,12 @@ const LEFT: Direction = (-1, 0);
 const UP: Direction = (0, -1); // y increased downward, so "up" = -1
 const DOWN: Direction = (0, 1);
 
+#[derive(PartialEq)]
+enum Mode {
+    Auto,
+    Manual,
+}
+
 struct Food {
     x: u16,
     y: u16,
@@ -96,6 +102,20 @@ impl Snake {
         // Does any segement after the head share the head's position?
         self.body.iter().skip(1).any(|&(x, y)| x == hx && y == hy)
     }
+
+    fn autopilot(&mut self, food_x: u16, food_y: u16) {
+        let (hx, hy) = *self.body.front().expect("snake has no body");
+        // Greedy: move toward food along whichever axis is misaligned.
+        if hx < food_x && self.dir != LEFT {
+            self.set_direction(RIGHT);
+        } else if hx > food_x && self.dir != RIGHT {
+            self.set_direction(LEFT);
+        } else if hy < food_y && self.dir != UP {
+            self.set_direction(DOWN);
+        } else if hy > food_y && self.dir != DOWN {
+            self.set_direction(UP);
+        }
+    }
 }
 
 fn main() -> std::io::Result<()> {
@@ -106,6 +126,8 @@ fn main() -> std::io::Result<()> {
     let (w, h) = terminal::size()?;
     let mut snake = Snake::new();
     let mut food = Food::new(w, h);
+    // Create an instance of the Mode enum, start in ai mode
+    let mut mode = Mode::Auto;
     let mut score: u32 = 0;
     let mut speed = Duration::from_millis(100);
     let mut running = true;
@@ -123,12 +145,28 @@ fn main() -> std::io::Result<()> {
         {
             match code {
                 KeyCode::Char('q') | KeyCode::Esc => running = false,
-                KeyCode::Left => snake.set_direction(LEFT),
-                KeyCode::Right => snake.set_direction(RIGHT),
-                KeyCode::Up => snake.set_direction(UP),
-                KeyCode::Down => snake.set_direction(DOWN),
+                KeyCode::Left => {
+                    mode = Mode::Manual;
+                    snake.set_direction(LEFT);
+                }
+                KeyCode::Right => {
+                    mode = Mode::Manual;
+                    snake.set_direction(RIGHT);
+                }
+                KeyCode::Up => {
+                    mode = Mode::Manual;
+                    snake.set_direction(UP);
+                }
+                KeyCode::Down => {
+                    mode = Mode::Manual;
+                    snake.set_direction(DOWN);
+                }
                 _ => {} // ignore everything else
             }
+        }
+
+        if mode == Mode::Auto {
+            snake.autopilot(food.x, food.y);
         }
 
         let (w, h) = terminal::size()?; // re-query in case of resize
@@ -192,8 +230,14 @@ fn main() -> std::io::Result<()> {
                 Print(ch)
             )?;
         }
+        let mode_label = if mode == Mode::Auto {
+            "AUTO (arrows to play)"
+        } else {
+            "MANUAL (a for auto)"
+        };
         let status = format!(
-            "Score: {} | Speed: {}ms | q to quit",
+            "{} | Score: {} | Speed: {}ms",
+            mode_label,
             score,
             speed.as_millis()
         );
