@@ -1,19 +1,51 @@
 use crossterm::{
-    cursor, execute,
-    event::{self,KeyCode,KeyEvent,Event,},
-    style::{Color, Print, SetForegroundColor},
+    cursor,
+    event::{self, Event, KeyCode, KeyEvent},
+    execute,
+    style::{Color, Print, SetBackgroundColor, SetForegroundColor},
     terminal,
 };
-use rand::Rng;
-use std::{time::Duration,collections::VecDeque, io::{Write, stdout}};
+use rand::RngExt;
+use std::{
+    collections::VecDeque,
+    io::{Write, stdout},
+    time::Duration,
+};
 
 // i16 because deltas can be -1 (left, up).
 type Direction = (i16, i16);
 
 const RIGHT: Direction = (1, 0);
 const LEFT: Direction = (-1, 0);
-const UP: Direction = (0, -1);  // y increased downward, so "up" = -1
+const UP: Direction = (0, -1); // y increased downward, so "up" = -1
 const DOWN: Direction = (0, 1);
+
+struct Food {
+    x: u16,
+    y: u16,
+    symbol: char,
+}
+
+impl Food {
+    fn new(width: u16, height: u16) -> Self {
+        // Generate a random number and store it in `rng`
+        let mut rng = rand::rng();
+        Self {
+            x: rng.random_range(0..width),
+            // saturating_sub(1): reserve bottom row for status bar.
+            // Also guards against height==0 underflowing to 65535.
+            y: rng.random_range(0..height.saturating_sub(1)),
+            symbol: if rng.random_bool(0.5) { '❄' } else { '📦' },
+        }
+    }
+
+    fn respawn(&mut self, width: u16, height: u16) {
+        let mut rng = rand::rng();
+        self.x = rng.random_range(0..width);
+        self.y = rng.random_range(0..height.saturating_sub(1));
+        self.symbol = if rng.random_bool(0.5) { '❄' } else { '📦' };
+    }
+}
 
 struct Snake {
     // body[0] = head. body[last] = tail tip.
@@ -25,18 +57,24 @@ struct Snake {
 impl Snake {
     fn new() -> Self {
         let mut body = VecDeque::new();
-        body.push_back((10, 10));  // head
-        body.push_back((9, 10));  // body
-        body.push_back((8, 10));  // tail
+        body.push_back((10, 10)); // head
+        body.push_back((9, 10)); // body
+        body.push_back((8, 10)); // tail
         Self { body, dir: RIGHT }
+    }
+
+    fn reset(&mut self) {
+        self.body.clear();
+        self.body.push_back((10, 10));
+        self.body.push_back((9, 10));
+        self.body.push_back((8, 10));
+        self.dir = RIGHT;
     }
 
     fn update(&mut self, width: u16, height: u16) {
         let (hx, hy) = *self.body.front().expect("snake has no body");
-        let nx = (i32::from(hx) + i32::from(self.dir.0)).
-            rem_euclid(i32::from(width));
-        let ny = (i32::from(hy) + i32::from(self.dir.1)).
-            rem_euclid(i32::from(height));
+        let nx = (i32::from(hx) + i32::from(self.dir.0)).rem_euclid(i32::from(width));
+        let ny = (i32::from(hy) + i32::from(self.dir.1)).rem_euclid(i32::from(height));
         #[allow(clippy::cast_sign_loss, clippy::cast_possible_truncation)]
         self.body.push_front((nx as u16, ny as u16));
         // Pop the tail — this is what makes the snake "move" without growing.
@@ -45,7 +83,6 @@ impl Snake {
     }
 
     const fn set_direction(&mut self, new_dir: Direction) {
-        
         // Block 180° reversal: opposite directions sum to (0,0).
         // RIGHT + LEFT = (1,0)+(-1,0) = (0,0) → blocked
         // RIGHT + DOWN = (1,0)+(0,1) = (1,1) → allowed
@@ -57,7 +94,7 @@ impl Snake {
     fn check_self_collision(&self) -> bool {
         let (hx, hy) = *self.body.front().expect("snake has no body");
         // Does any segement after the head share the head's position?
-        self.body.iter().skip(1).any(|&(x,y)| x == hx && y == hy)
+        self.body.iter().skip(1).any(|&(x, y)| x == hx && y == hy)
     }
 }
 
@@ -66,7 +103,10 @@ fn main() -> std::io::Result<()> {
     let mut out = stdout(); // one handle, reused every frame
     execute!(out, terminal::EnterAlternateScreen, cursor::Hide)?;
 
+    let (w, h) = terminal::size()?;
     let mut snake = Snake::new();
+    let mut food = Food::new(w, h);
+    let mut score: u32 = 0;
     let mut running = true;
 
     // The game loop. Runs until we manually break out.
@@ -86,36 +126,69 @@ fn main() -> std::io::Result<()> {
                 KeyCode::Right => snake.set_direction(RIGHT),
                 KeyCode::Up => snake.set_direction(UP),
                 KeyCode::Down => snake.set_direction(DOWN),
-                _ => {}  // ignore everything else
+                _ => {} // ignore everything else
             }
         }
 
         let (w, h) = terminal::size()?; // re-query in case of resize
-        snake.update(w, h);
-
+        snake.update(w, h - 1); // h-1: keep snake out of status bar row
         if snake.check_self_collision() {
-            // Flash red, then reset - simple death feadback
-            execute!(out, crossterm::style::SetBackgroundColor(Color::Red), terminal::Clear(terminal::ClearType::All))?;
-            snake = Snake::new();
+            execute!(
+                out,
+                SetBackgroundColor(Color::Red),
+                terminal::Clear(terminal::ClearType::All)
+            )?;
+            out.flush()?;
+            std::thread::sleep(Duration::from_millis(200));
+            execute!(
+                out,
+                SetBackgroundColor(Color::Reset),
+                terminal::Clear(terminal::ClearType::All)
+            )?;
+            snake.reset();
+            score = 0;
+        }
+
+        // Did the head land on food?
+        // We check AFTER update() so we're comparing the new head position.
+        if let Some(&(hx, hy)) = snake.body.front()
+            && hx == food.x
+            && hy == food.y
+        {
+            food.respawn(w, h);
+            // Grow: push a duplicate of the current tail.
+            // On the next update(), the real tail pops and this duplicate
+            // becomes the new tail — net result: snake is 1 longer.
+            if let Some(&tail) = snake.body.back() {
+                snake.body.push_back(tail);
+            }
+            score += 10;
         }
         // Clear last frame. Without this, the old λ stays on screen
         // and you get a trail of characters.
+        // Draw
         execute!(out, terminal::Clear(terminal::ClearType::All))?;
-
-        for (i, &(x, y)) in snake.body.iter().enumerate() {
-            let ch = if i == 0 { "λ" } else { "o" };
         execute!(
             out,
-            cursor::MoveTo(x, y),
-            SetForegroundColor(Color::Cyan),
-            Print(ch)
+            cursor::MoveTo(food.x, food.y),
+            SetForegroundColor(Color::Red),
+            Print(food.symbol)
         )?;
-            
+        for (i, &(x, y)) in snake.body.iter().enumerate() {
+            let ch = if i == 0 { "λ" } else { "o" };
+            execute!(
+                out,
+                cursor::MoveTo(x, y),
+                SetForegroundColor(Color::Cyan),
+                Print(ch)
+            )?;
         }
-
-
-        // flush() sends all buffered output to the terminal right now.
-        // Without this, output might sit in an internal buffer and never appear.
+        execute!(
+            out,
+            cursor::MoveTo(0, h - 1),
+            SetForegroundColor(Color::Yellow),
+            Print(format!("Score: {score}"))
+        )?;
         out.flush()?;
 
         std::thread::sleep(Duration::from_millis(100));
