@@ -3,29 +3,40 @@ use crossterm::{
     style::{Color, Print, SetForegroundColor},
     terminal,
 };
-use std::io::stdout;
+use std::io::{stdout, Write};
+use std::time::Duration;
 
 fn main() -> std::io::Result<()> {
-    // Raw mode: keypresses arrive immediately, no echo, no line buffering.
     terminal::enable_raw_mode()?;
-    execute!(
-        stdout(),
-        terminal::EnterAlternateScreen, // clean slate, restores on exit
-        cursor::Hide,                   // no blinking cursor over our character
-    )?;
+    let mut out = stdout(); // one handle, reused every frame
+    execute!(out, terminal::EnterAlternateScreen, cursor::Hide)?;
 
-    // Draw λ at column 10, row 10
-    execute!(
-        stdout(),
-        cursor::MoveTo(10, 10),
-        SetForegroundColor(Color::Cyan),
-        Print("λ"),
-    )?;
+    let mut x: u16 = 0;
+    let mut y: u16 = 10;
 
-    // Wait 2 seconds so you can see it, then clean it up
-    std::thread::sleep(std::time::Duration::from_secs(2));
+    // The game loop. Runs until we manually break out.
+    // Each iteration = one frame.
+    for _ in 0..40 {
+        // Clear last frame. Without this, the old λ stays on screen
+        // and you get a trail of characters.
+        execute!(out, terminal::Clear(terminal::ClearType::All))?;
 
-    execute!(stdout(), terminal::LeaveAlternateScreen, cursor::Show)?;
+        execute!(
+            out,
+            cursor::MoveTo(x, y),
+            SetForegroundColor(Color::Cyan),
+            Print("λ"),
+        )?;
+
+        // flush() sends all buffered output to the terminal right now.
+        // Without this, output might sit in an internal buffer and never appear.
+        out.flush()?;
+
+        x += 1; // move right one column each frame
+        std::thread::sleep(Duration::from_millis(80));
+    }
+
+    execute!(out, terminal::LeaveAlternateScreen, cursor::Show)?;
     terminal::disable_raw_mode()?;
     Ok(())
 }
