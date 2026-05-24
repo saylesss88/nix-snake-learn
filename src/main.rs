@@ -118,10 +118,67 @@ impl Snake {
     }
 }
 
-fn main() -> std::io::Result<()> {
+fn setup_terminal() -> std::io::Result<()> {
     terminal::enable_raw_mode()?;
+    execute!(stdout(), terminal::EnterAlternateScreen, cursor::Hide)?;
+    Ok(())
+}
+
+fn restore_terminal() -> std::io::Result<()> {
+    execute!(stdout(), terminal::LeaveAlternateScreen, cursor::Show)?;
+    terminal::disable_raw_mode()?;
+    Ok(())
+}
+
+fn handle_input(mode: &mut Mode, snake: &mut Snake, running: &mut bool) -> std::io::Result<()> {
+    if event::poll(Duration::from_millis(0))?
+        && let Event::Key(KeyEvent { code, .. }) = event::read()?
+    {
+        match code {
+            KeyCode::Char('q') | KeyCode::Esc => *running = false,
+            KeyCode::Char('a') => *mode = Mode::Auto,
+            KeyCode::Left => {
+                *mode = Mode::Manual;
+                snake.set_direction(LEFT);
+            }
+            KeyCode::Right => {
+                *mode = Mode::Manual;
+                snake.set_direction(RIGHT);
+            }
+            KeyCode::Up => {
+                *mode = Mode::Manual;
+                snake.set_direction(UP);
+            }
+            KeyCode::Down => {
+                *mode = Mode::Manual;
+                snake.set_direction(DOWN);
+            }
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
+fn handle_collision(snake: &mut Snake, out: &mut std::io::Stdout) -> std::io::Result<()> {
+    execute!(
+        out,
+        SetBackgroundColor(Color::Red),
+        terminal::Clear(terminal::ClearType::All)
+    )?;
+    out.flush()?;
+    std::thread::sleep(Duration::from_millis(200));
+    execute!(
+        out,
+        SetBackgroundColor(Color::Reset),
+        terminal::Clear(terminal::ClearType::All),
+    )?;
+    snake.reset();
+    Ok(())
+}
+
+fn main() -> std::io::Result<()> {
+    setup_terminal()?;
     let mut out = stdout(); // one handle, reused every frame
-    execute!(out, terminal::EnterAlternateScreen, cursor::Hide)?;
 
     let (w, h) = terminal::size()?;
     let mut snake = Snake::new();
@@ -139,53 +196,17 @@ fn main() -> std::io::Result<()> {
         // poll(0ms) = "is there a keypress waiting RIGHT NOW?"
         // Returns immediately. If we used event::read() directly it would
         // block here forever waiting for a key — game loop stops dead.
-        if event::poll(Duration::from_millis(0))?
-        // The `..` ignores all other fields of KeyEvent we don't need.
-        && let Event::Key(KeyEvent { code, .. }) = event::read()?
-        {
-            match code {
-                KeyCode::Char('q') | KeyCode::Esc => running = false,
-                KeyCode::Left => {
-                    mode = Mode::Manual;
-                    snake.set_direction(LEFT);
-                }
-                KeyCode::Right => {
-                    mode = Mode::Manual;
-                    snake.set_direction(RIGHT);
-                }
-                KeyCode::Up => {
-                    mode = Mode::Manual;
-                    snake.set_direction(UP);
-                }
-                KeyCode::Down => {
-                    mode = Mode::Manual;
-                    snake.set_direction(DOWN);
-                }
-                _ => {} // ignore everything else
-            }
-        }
+        handle_input(&mut mode, &mut snake, &mut running)?;
 
         if mode == Mode::Auto {
             snake.autopilot(food.x, food.y);
         }
 
-        let (w, h) = terminal::size()?; // re-query in case of resize
-        snake.update(w, h - 1); // h-1: keep snake out of status bar row
+        let (term_cols, term_rows) = terminal::size()?; // re-query in case of resize
+        snake.update(term_cols, term_rows - 1); // h-1: keep snake out of status bar row
 
         if snake.check_self_collision() {
-            execute!(
-                out,
-                SetBackgroundColor(Color::Red),
-                terminal::Clear(terminal::ClearType::All)
-            )?;
-            out.flush()?;
-            std::thread::sleep(Duration::from_millis(200));
-            execute!(
-                out,
-                SetBackgroundColor(Color::Reset),
-                terminal::Clear(terminal::ClearType::All)
-            )?;
-            snake.reset();
+            handle_collision(&mut snake, &mut out)?;
             score = 0;
             speed = Duration::from_millis(100); // reset speed on death
         }
@@ -252,7 +273,8 @@ fn main() -> std::io::Result<()> {
         std::thread::sleep(speed);
     }
 
-    execute!(out, terminal::LeaveAlternateScreen, cursor::Show)?;
-    terminal::disable_raw_mode()?;
+    restore_terminal()?;
+    // execute!(out, terminal::LeaveAlternateScreen, cursor::Show)?;
+    // terminal::disable_raw_mode()?;
     Ok(())
 }
